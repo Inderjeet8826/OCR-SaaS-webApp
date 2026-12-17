@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+npm-debug.log*
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Uploads & temporary files
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Tesseract & Hugging Face local model caches (downloaded/cached at runtime)
+*.traineddata
+backend/.tessdata-cache/
+backend/.hf-cache/
+
+# Build outputs
+frontend/dist/
+dist/
+
+# Logs & OS files
+logs/
+*.log
+.DS_Store
+._*
+:memory:.ses

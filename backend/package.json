@@ -1,0 +1,37 @@
+{
+  "name": "doclens-backend",
+  "version": "1.0.0",
+  "description": "DocLens local OCR and document intelligence backend",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
+  },
+  "dependencies": {
+    "@gutenye/ocr-node": "^1.4.9",
+    "@huggingface/transformers": "^4.3.2",
+    "@napi-rs/canvas": "^0.1.70",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "file-type": "^20.0.0",
+    "helmet": "^8.1.0",
+    "multer": "^1.4.5-lts.2",
+    "onnxruntime-common": "1.30.0",
+    "pdfjs-dist": "^4.10.38",
+    "pg": "^8.13.3",
+    "pg-hstore": "^2.3.4",
+    "sequelize": "^6.37.5",
+    "sharp": "^0.35.4",
+    "tesseract.js": "^6.0.1",
+    "uuid": "^11.1.0",
+    "zod": "^3.24.2"
+  },
+  "overrides": {
+    "sharp": "^0.35.4",
+    "onnxruntime-node": "1.30.0",
+    "onnxruntime-common": "1.30.0"
+  }
+}
