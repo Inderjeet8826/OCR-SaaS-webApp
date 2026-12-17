@@ -425,17 +425,36 @@ function postProcessVisionPayload(parsed, referenceDate) {
 /**
  * Extracts document type, raw text, and structured fields via Gemini Vision REST API.
  */
-function formatGeminiHttpError(status) {
+async function readGeminiErrorDetail(response) {
+  try {
+    const raw = await response.text?.();
+    if (!raw) return '';
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed?.error?.message || raw.slice(0, 200);
+    } catch {
+      return raw.slice(0, 200);
+    }
+  } catch {
+    return '';
+  }
+}
+
+function formatGeminiHttpError(status, detail = '') {
+  const suffix = detail ? `: ${detail}` : '.';
   if (status === 429) {
-    return 'Gemini API quota/rate limit exceeded (HTTP 429).';
+    return `Gemini API quota/rate limit exceeded (HTTP 429)${suffix}`;
   }
   if (status === 401 || status === 403) {
-    return `Gemini API key invalid or unauthorized (HTTP ${status}).`;
+    return `Gemini API key invalid or unauthorized (HTTP ${status})${suffix}`;
+  }
+  if (status === 400) {
+    return `Gemini API bad request / invalid API key or image (HTTP 400)${suffix}`;
   }
   if (status === 503 || status === 500) {
-    return `Gemini API temporarily overloaded (HTTP ${status}).`;
+    return `Gemini API temporarily overloaded (HTTP ${status})${suffix}`;
   }
-  return `Gemini Vision API responded with status ${status}.`;
+  return `Gemini Vision API responded with status ${status}${suffix}`;
 }
 
 export async function extractDocumentWithVision(
@@ -449,9 +468,8 @@ export async function extractDocumentWithVision(
 
   const primaryModel = process.env.GEMINI_VISION_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
   const candidateModels = [
-    ...new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-flash-latest']),
+    ...new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-flash-latest']),
   ];
-  const thinkingBudget = Number(process.env.GEMINI_THINKING_BUDGET ?? 0);
   const { mimeType, base64 } = await prepareVisionImage(input);
 
   const requestBody = JSON.stringify({
@@ -467,9 +485,6 @@ export async function extractDocumentWithVision(
     generationConfig: {
       temperature: 0,
       responseMimeType: 'application/json',
-      thinkingConfig: {
-        thinkingBudget: Number.isFinite(thinkingBudget) ? thinkingBudget : 0,
-      },
       maxOutputTokens: 4096,
     },
   });
@@ -477,6 +492,7 @@ export async function extractDocumentWithVision(
   let payload = null;
   let modelUsed = primaryModel;
   let lastStatus = null;
+  let lastDetail = '';
 
   for (const model of candidateModels) {
     let response;
@@ -508,14 +524,15 @@ export async function extractDocumentWithVision(
     }
 
     lastStatus = response.status;
+    lastDetail = await readGeminiErrorDetail(response);
     // Retry with fallback model on transient overload (503/500) or retired model (404)
     if (response.status !== 503 && response.status !== 500 && response.status !== 404) {
-      throw new Error(formatGeminiHttpError(response.status));
+      throw new Error(formatGeminiHttpError(response.status, lastDetail));
     }
   }
 
   if (!payload) {
-    throw new Error(formatGeminiHttpError(lastStatus));
+    throw new Error(formatGeminiHttpError(lastStatus, lastDetail));
   }
 
   const parsedJson = parseGeminiJsonText(payload);

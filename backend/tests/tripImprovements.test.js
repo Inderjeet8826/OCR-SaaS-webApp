@@ -109,17 +109,26 @@ describe('Trip Improvements: DL-RC Check, Gemini Errors, Guards & Raw Text Repar
     assert.equal(dlRes.structuredData.holderName, null);
   });
 
-  it('reports explicit 429 quota error from Gemini Vision fallback', async () => {
+  it('reports explicit 429 and 400 error details from Gemini Vision fallback', async () => {
     const prevKey = process.env.GEMINI_API_KEY;
     process.env.GEMINI_API_KEY = 'test-key-only';
     try {
       const canvas = createCanvas(120, 60);
       const png = canvas.toBuffer('image/png');
-      const mockFetch = async () => ({ ok: false, status: 429 });
+      const mock429 = async () => ({ ok: false, status: 429, text: async () => '' });
+      const mock400 = async () => ({
+        ok: false,
+        status: 400,
+        text: async () => JSON.stringify({ error: { message: 'Request contains an invalid argument.' } }),
+      });
 
       await assert.rejects(
-        () => extractDocumentWithVision(png, { fetchImpl: mockFetch }),
+        () => extractDocumentWithVision(png, { fetchImpl: mock429 }),
         /quota\/rate limit exceeded \(HTTP 429\)/i
+      );
+      await assert.rejects(
+        () => extractDocumentWithVision(png, { fetchImpl: mock400 }),
+        /HTTP 400\): Request contains an invalid argument\./i
       );
     } finally {
       if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
