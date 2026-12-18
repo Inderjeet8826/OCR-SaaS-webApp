@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { createApp } from './app.js';
 import { closeDatabase, initDatabase } from './models/index.js';
 import { terminateAllWorkers } from './services/ocr.service.js';
+import { warmUpOnnxOcr } from './services/onnxOcr.service.js';
 import { cleanupStaleTempFiles } from './services/storage.service.js';
 
 const app = createApp();
@@ -12,6 +13,9 @@ cleanupStaleTempFiles();
 
 const server = app.listen(port, () => {
   console.log(`DocLens backend listening on http://localhost:${port}`);
+  if (process.env.OCR_ENGINE !== 'tesseract-only') {
+    warmUpOnnxOcr().catch(() => {});
+  }
 });
 
 async function shutdown(signal) {

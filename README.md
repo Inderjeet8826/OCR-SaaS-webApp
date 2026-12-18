@@ -147,10 +147,16 @@ Returns backend status and active runtime configuration.
 Accepts up to 10 `files` (`multipart/form-data`), optional `language`, and optional JSON `hints` array (`auto`, `insurance`, `dl`, `rc`, `loading_slip`, `trip_bilty`, `pod`). Returns `202 Accepted` with `{ jobId, status: "queued", totalFiles, items }`.
 
 ### `GET /api/trips/:jobId`
-Polls async batch progress, per-document extraction results, and the final cross-verification `summary` (expiry checks, Vehicle No cross-check, Owner Name `RC <-> Insurance`, Driver Name `DL <-> Slip/Bilty`, and transaction manual-verify flags).
+Polls async batch progress, per-document extraction results, and the final cross-verification `summary` (expiry checks, Vehicle No cross-check, Owner Name `RC <-> Insurance`, Driver Name `DL <-> RC`, Gemini status, and transaction manual-verify flags).
+
+### `POST /api/trips/verify-sync`
+Single blocking `async` HTTP endpoint (and `verifyTripPacket` exported from `backend/index.js` for direct Node.js integration): awaits OCR + cross-verification for all uploaded `files` (`1..10`), cleans temporary uploads, and returns `200 OK` with `{ overallStatus, summary, documents }` only once complete.
 
 ### `POST /api/trips/reverify`
 Accepts edited `{ documents }` JSON and recomputes expiry status and cross-document verification summary.
+
+### `POST /api/ocr/reparse`
+Accepts `{ documentType, rawText, pages }` and re-extracts structured fields and expiry flags from operator-edited raw text.
 
 ### `POST /api/ocr/extract`
 Accepts `multipart/form-data`:

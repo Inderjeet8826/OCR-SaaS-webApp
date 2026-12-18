@@ -10,6 +10,7 @@ import { extractPan } from '../extractors/pan.extractor.js';
 import { extractPod } from '../extractors/pod.extractor.js';
 import { extractRc } from '../extractors/rc.extractor.js';
 import { getModels } from '../models/index.js';
+import { verifyTripDocuments } from './crossVerify.service.js';
 import { recognizeImage } from './ocr.service.js';
 import { processPdf, renderPdfPagesToPngs } from './pdf.service.js';
 import {
@@ -23,6 +24,12 @@ import {
   shouldTriggerVisionFallback,
 } from './visionFallback.service.js';
 import { classifyDocument, DOCUMENT_TYPES } from '../utils/documentClassifier.js';
+
+const HANDWRITTEN_VISION_FIRST_TYPES = new Set([
+  'loading_slip',
+  'trip_bilty',
+  'pod',
+]);
 
 function applyExpiryCheckIfNeeded(documentType, rawText, structuredData, fieldMeta) {
   if (documentType === 'insurance') return;
@@ -125,66 +132,26 @@ export async function processUploadedDocument({
       });
     }
 
-    let pageCount = 1;
-    let rawText = '';
-    let confidence = null;
-    let needsReview = false;
-    let pages = [];
-    let warnings = [];
-
-    if (detectedType.mime === 'application/pdf') {
-      const pdfOutput = await processPdf(filePath, { language });
-      pageCount = pdfOutput.pageCount;
-      rawText = pdfOutput.rawText;
-      confidence = pdfOutput.confidence;
-      needsReview = pdfOutput.needsReview;
-      pages = pdfOutput.pages;
-      warnings = [...pdfOutput.warnings];
-    } else {
-      const ocrOutput = await recognizeImage(filePath, { language });
-      pageCount = 1;
-      rawText = ocrOutput.text;
-      confidence = ocrOutput.confidence;
-      needsReview = ocrOutput.needsReview;
-      warnings = [...ocrOutput.warnings];
-      pages = [
-        {
-          pageNumber: 1,
-          source: 'ocr',
-          text: ocrOutput.text,
-          confidence: ocrOutput.confidence,
-          needsReview: ocrOutput.needsReview,
-          modeUsed: ocrOutput.modeUsed,
-          passesAttempted: ocrOutput.passesAttempted,
-          lines: ocrOutput.lines,
-          words: ocrOutput.words,
-          warnings: ocrOutput.warnings,
-        },
-      ];
-    }
-
-    const allLines = pages.flatMap((p) => p.lines || []);
-    const classification = classifyDocument(rawText, allLines);
     const validHint =
       documentTypeHint &&
       documentTypeHint !== 'auto' &&
       DOCUMENT_TYPES.includes(documentTypeHint)
         ? documentTypeHint
         : null;
+    const visionEnabled = isVisionFallbackEnabled();
 
-    let documentType = validHint || classification.documentType;
-    let classificationConfidence = validHint ? 100 : classification.confidence;
+    let pageCount = 1;
+    let rawText = '';
+    let confidence = null;
+    let needsReview = false;
+    let pages = [];
+    let warnings = [];
+    let documentType = validHint || 'general';
+    let classificationConfidence = validHint ? 100 : 0;
+    let structuredData = {};
+    let fieldMeta = {};
 
-    let { structuredData, fieldMeta } = runExtractor(
-      documentType,
-      rawText,
-      allLines,
-      pages
-    );
-
-    applyExpiryCheckIfNeeded(documentType, rawText, structuredData, fieldMeta);
-
-    let gemini = isVisionFallbackEnabled()
+    let gemini = visionEnabled
       ? {
           attempted: false,
           used: false,
@@ -202,97 +169,45 @@ export async function processUploadedDocument({
           error: null,
         };
 
+    // Fast path: skip multi-pass local OCR on explicitly tagged handwritten docs when Gemini Vision is active
+    let handledDirectlyByVision = false;
     if (
-      shouldTriggerVisionFallback({
-        rawText,
-        confidence,
-        needsReview,
-        documentType,
-        structuredData,
-        pages,
-      })
+      detectedType.mime !== 'application/pdf' &&
+      visionEnabled &&
+      validHint &&
+      HANDWRITTEN_VISION_FIRST_TYPES.has(validHint)
     ) {
       gemini.attempted = true;
       try {
-        let visionResult = null;
-        if (detectedType.mime === 'application/pdf') {
-          const scannedPageNums = pages
-            .filter((p) => p.source === 'ocr')
-            .map((p) => p.pageNumber)
-            .slice(0, 3);
-          if (scannedPageNums.length > 0) {
-            const rendered = await renderPdfPagesToPngs(filePath, scannedPageNums);
-            if (rendered.length === 1) {
-              visionResult = await extractDocumentWithVision(rendered[0].buffer, { language });
-              pages = pages.map((p) =>
-                p.pageNumber === rendered[0].pageNumber
-                  ? {
-                      ...p,
-                      text: visionResult.rawText,
-                      confidence: visionResult.confidence,
-                      needsReview: false,
-                      modeUsed: visionResult.modelUsed,
-                    }
-                  : p
-              );
-            } else if (rendered.length > 1) {
-              const pageOutputs = [];
-              for (const item of rendered) {
-                pageOutputs.push({
-                  pageNumber: item.pageNumber,
-                  res: await extractDocumentWithVision(item.buffer, { language }),
-                });
-              }
-              const combinedText = pageOutputs
-                .map((o) => `--- Page ${o.pageNumber} ---\n${o.res.rawText}`)
-                .join('\n\n');
-              visionResult = {
-                ...pageOutputs[0].res,
-                rawText: combinedText,
-              };
-            }
-          } else {
-            gemini = {
-              attempted: false,
-              used: false,
-              status: 'not_needed',
-              model: null,
-              message: 'Selectable PDF text extracted locally (Gemini AI not required).',
-              error: null,
-            };
-          }
-        } else {
-          visionResult = await extractDocumentWithVision(filePath, { language });
-          pages[0] = {
-            ...pages[0],
+        const visionResult = await extractDocumentWithVision(filePath, { language });
+        handledDirectlyByVision = true;
+        rawText = visionResult.rawText;
+        structuredData = visionResult.structuredData;
+        fieldMeta = visionResult.fieldMeta;
+        confidence = visionResult.confidence;
+        needsReview = false;
+        pages = [
+          {
+            pageNumber: 1,
+            source: 'vision',
             text: visionResult.rawText,
             confidence: visionResult.confidence,
             needsReview: false,
             modeUsed: visionResult.modelUsed,
-          };
-        }
-
-        if (visionResult) {
-          documentType = validHint || visionResult.documentType;
-          classificationConfidence = 95;
-          rawText = visionResult.rawText;
-          structuredData = visionResult.structuredData;
-          fieldMeta = visionResult.fieldMeta;
-          confidence = visionResult.confidence;
-          needsReview = false;
-          gemini = {
-            attempted: true,
-            used: true,
-            status: 'used',
-            model: visionResult.modelUsed,
-            message: `Processed with Gemini AI (${visionResult.modelUsed}).`,
-            error: null,
-          };
-          warnings = [
-            `Enhanced with Gemini AI (${visionResult.modelUsed}) due to low local OCR confidence or missing fields.`,
-            ...visionResult.warnings,
-          ];
-        }
+          },
+        ];
+        gemini = {
+          attempted: true,
+          used: true,
+          status: 'used',
+          model: visionResult.modelUsed,
+          message: `Processed directly with Gemini AI (${visionResult.modelUsed}).`,
+          error: null,
+        };
+        warnings = [
+          `Fast-routed handwritten ${validHint.replace('_', ' ')} directly to Gemini AI (${visionResult.modelUsed}).`,
+          ...visionResult.warnings,
+        ];
       } catch (visionErr) {
         const errMsg = visionErr?.message || 'Unknown Gemini API error';
         gemini = {
@@ -307,6 +222,167 @@ export async function processUploadedDocument({
         warnings.push(
           `Gemini API failed (${errMsg}); showing local OCR result — please verify carefully.`
         );
+      }
+    }
+
+    if (!handledDirectlyByVision) {
+      if (detectedType.mime === 'application/pdf') {
+        const pdfOutput = await processPdf(filePath, {
+          language,
+          fastLocal: visionEnabled,
+        });
+        pageCount = pdfOutput.pageCount;
+        rawText = pdfOutput.rawText;
+        confidence = pdfOutput.confidence;
+        needsReview = pdfOutput.needsReview || needsReview;
+        pages = pdfOutput.pages;
+        warnings = [...warnings, ...pdfOutput.warnings];
+      } else {
+        const ocrOutput = await recognizeImage(filePath, {
+          language,
+          fastLocal: visionEnabled && gemini.status !== 'failed',
+        });
+        pageCount = 1;
+        rawText = ocrOutput.text;
+        confidence = ocrOutput.confidence;
+        needsReview = ocrOutput.needsReview || needsReview;
+        warnings = [...warnings, ...ocrOutput.warnings];
+        pages = [
+          {
+            pageNumber: 1,
+            source: 'ocr',
+            text: ocrOutput.text,
+            confidence: ocrOutput.confidence,
+            needsReview: ocrOutput.needsReview,
+            modeUsed: ocrOutput.modeUsed,
+            passesAttempted: ocrOutput.passesAttempted,
+            lines: ocrOutput.lines,
+            words: ocrOutput.words,
+            warnings: ocrOutput.warnings,
+          },
+        ];
+      }
+
+      const allLines = pages.flatMap((p) => p.lines || []);
+      const classification = classifyDocument(rawText, allLines);
+      documentType = validHint || classification.documentType;
+      classificationConfidence = validHint ? 100 : classification.confidence;
+
+      ({ structuredData, fieldMeta } = runExtractor(
+        documentType,
+        rawText,
+        allLines,
+        pages
+      ));
+
+      applyExpiryCheckIfNeeded(documentType, rawText, structuredData, fieldMeta);
+
+      if (
+        gemini.status !== 'failed' &&
+        shouldTriggerVisionFallback({
+          rawText,
+          confidence,
+          needsReview,
+          documentType,
+          structuredData,
+          pages,
+        })
+      ) {
+        gemini.attempted = true;
+        try {
+          let visionResult = null;
+          if (detectedType.mime === 'application/pdf') {
+            const scannedPageNums = pages
+              .filter((p) => p.source === 'ocr')
+              .map((p) => p.pageNumber)
+              .slice(0, 3);
+            if (scannedPageNums.length > 0) {
+              const rendered = await renderPdfPagesToPngs(filePath, scannedPageNums);
+              if (rendered.length === 1) {
+                visionResult = await extractDocumentWithVision(rendered[0].buffer, { language });
+                pages = pages.map((p) =>
+                  p.pageNumber === rendered[0].pageNumber
+                    ? {
+                        ...p,
+                        text: visionResult.rawText,
+                        confidence: visionResult.confidence,
+                        needsReview: false,
+                        modeUsed: visionResult.modelUsed,
+                      }
+                    : p
+                );
+              } else if (rendered.length > 1) {
+                const pageOutputs = await Promise.all(
+                  rendered.map(async (item) => ({
+                    pageNumber: item.pageNumber,
+                    res: await extractDocumentWithVision(item.buffer, { language }),
+                  }))
+                );
+                const combinedText = pageOutputs
+                  .map((o) => `--- Page ${o.pageNumber} ---\n${o.res.rawText}`)
+                  .join('\n\n');
+                visionResult = {
+                  ...pageOutputs[0].res,
+                  rawText: combinedText,
+                };
+              }
+            } else {
+              gemini = {
+                attempted: false,
+                used: false,
+                status: 'not_needed',
+                model: null,
+                message: 'Selectable PDF text extracted locally (Gemini AI not required).',
+                error: null,
+              };
+            }
+          } else {
+            visionResult = await extractDocumentWithVision(filePath, { language });
+            pages[0] = {
+              ...pages[0],
+              text: visionResult.rawText,
+              confidence: visionResult.confidence,
+              needsReview: false,
+              modeUsed: visionResult.modelUsed,
+            };
+          }
+
+          if (visionResult) {
+            documentType = validHint || visionResult.documentType;
+            classificationConfidence = 95;
+            rawText = visionResult.rawText;
+            structuredData = visionResult.structuredData;
+            fieldMeta = visionResult.fieldMeta;
+            confidence = visionResult.confidence;
+            needsReview = false;
+            gemini = {
+              attempted: true,
+              used: true,
+              status: 'used',
+              model: visionResult.modelUsed,
+              message: `Processed with Gemini AI (${visionResult.modelUsed}).`,
+              error: null,
+            };
+            warnings = [
+              `Enhanced with Gemini AI (${visionResult.modelUsed}) due to low local OCR confidence or missing fields.`,
+              ...visionResult.warnings,
+            ];
+          }
+        } catch (visionErr) {
+          const errMsg = visionErr?.message || 'Unknown Gemini API error';
+          gemini = {
+            attempted: true,
+            used: false,
+            status: 'failed',
+            model: null,
+            message: `Gemini AI failed (${errMsg}) — showing local OCR result.`,
+            error: errMsg,
+          };
+          needsReview = true;
+          warnings.push(
+            `Gemini API failed (${errMsg}); showing local OCR result — please verify carefully.`
+          );
+        }
       }
     }
 
@@ -393,3 +469,77 @@ export async function processUploadedDocument({
     await deleteTempFile(filePath);
   }
 }
+
+/**
+ * Single async orchestrator for processing and cross-verifying a trip batch (4–10 files)
+ * with bounded parallelism (Sharp/Gemini I/O run concurrently while local ONNX stays serialized).
+ */
+export async function runTripVerificationTask({
+  files = [],
+  language = process.env.OCR_LANGUAGES || 'eng+hin',
+  hints = [],
+  referenceDate,
+  concurrency = Number(process.env.TRIP_BATCH_CONCURRENCY || 3),
+  processorFn = processUploadedDocument,
+  onItemStart,
+  onItemComplete,
+} = {}) {
+  const safeConcurrency = Math.min(4, Math.max(1, Number.isFinite(concurrency) ? concurrency : 3));
+  const items = new Array(files.length);
+  let nextIndex = 0;
+  let completedCount = 0;
+
+  async function worker() {
+    while (nextIndex < files.length) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      const file = files[idx];
+      if (onItemStart) onItemStart(idx, file);
+
+      let item;
+      try {
+        const result = await processorFn({
+          filePath: file.path,
+          originalName: file.originalname,
+          fileSize: file.size,
+          language,
+          documentTypeHint: hints[idx] || null,
+        });
+        item = {
+          index: idx,
+          status: 'completed',
+          ...result,
+        };
+      } catch (err) {
+        await deleteTempFile(file.path);
+        item = {
+          index: idx,
+          fileName: sanitizeFileName(file.originalname),
+          documentType: hints[idx] && hints[idx] !== 'auto' ? hints[idx] : 'general',
+          status: 'failed',
+          error: err.message || 'Unable to process document.',
+          code: err.code || 'OCR_PROCESSING_FAILED',
+          structuredData: {},
+          fieldMeta: {},
+          warnings: [],
+        };
+      }
+
+      items[idx] = item;
+      completedCount += 1;
+      if (onItemComplete) onItemComplete(idx, item, completedCount);
+    }
+  }
+
+  const workerCount = Math.min(safeConcurrency, Math.max(1, files.length));
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  const summary = verifyTripDocuments(items, { referenceDate });
+  return {
+    overallStatus: summary.overallStatus,
+    summary,
+    documents: items,
+  };
+}
+
+export const verifyTripPacket = runTripVerificationTask;

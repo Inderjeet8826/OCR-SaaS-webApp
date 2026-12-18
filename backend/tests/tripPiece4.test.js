@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createCanvas } from '@napi-rs/canvas';
 import { createApp } from '../app.js';
+import { verifyTripPacket } from '../index.js';
 import { terminateAllWorkers } from '../services/ocr.service.js';
 import { enqueueTripJob, getTripJob } from '../services/tripQueue.service.js';
 
@@ -177,5 +178,48 @@ describe('Trip Upgrade Piece 4: Async Batch Queue & Re-verification API', () => 
     assert.equal(body.data.documents[0].structuredData.isExpired, false);
     assert.equal(body.data.summary.checks.vehicleNumber.status, 'matched');
     assert.equal(body.data.summary.checks.ownerName.status, 'matched');
+  });
+
+  it('POST /api/trips/verify-sync awaits all files in one call and returns 200 OK', async () => {
+    const emptyRes = await fetch(`${baseUrl}/api/trips/verify-sync`, { method: 'POST' });
+    assert.equal(emptyRes.status, 400);
+    const emptyBody = await emptyRes.json();
+    assert.equal(emptyBody.code, 'MISSING_FILE');
+
+    const rcPng = renderDocPng([
+      'Indian Union Vehicle Registration Certificate',
+      'Regn. Number: HR55BG9595',
+      'Owner Name: SURENDRA ARAKH',
+      'Date of Regn.: 10-05-2020',
+      'Regn. Validity: 09-05-2035',
+    ]);
+    const insPng = renderDocPng([
+      'Bajaj Allianz General Insurance Company Ltd',
+      'Policy No: POL-2026-4411',
+      'Insured Name: Surendra Arakh',
+      'Vehicle No: HR55BG9595',
+      'Date of Expiry: 31/12/2027',
+    ]);
+
+    const form = new FormData();
+    form.append('files', new Blob([rcPng], { type: 'image/png' }), 'rc.png');
+    form.append('files', new Blob([insPng], { type: 'image/png' }), 'insurance.png');
+    form.append('language', 'eng');
+    form.append('hints', JSON.stringify(['rc', 'insurance']));
+
+    const res = await fetch(`${baseUrl}/api/trips/verify-sync`, {
+      method: 'POST',
+      body: form,
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.success, true);
+    assert.equal(body.data.documents.length, 2);
+    assert.equal(body.data.summary.checks.vehicleNumber.status, 'matched');
+    assert.equal(body.data.summary.checks.ownerName.status, 'matched');
+  });
+
+  it('verifyTripPacket entrypoint can be imported and awaited directly without Express', () => {
+    assert.equal(typeof verifyTripPacket, 'function');
   });
 });

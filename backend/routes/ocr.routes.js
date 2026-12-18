@@ -8,6 +8,7 @@ import {
   createTripBatch,
   getTripStatus,
   reverifyTrip,
+  verifyTripSync,
 } from '../controllers/trip.controller.js';
 import { createRateLimiter } from '../middleware/rateLimit.middleware.js';
 import {
@@ -23,6 +24,7 @@ router.post('/ocr/extract', ocrRateLimiter, uploadSingleDocument, extractDocumen
 router.post('/ocr/reparse', reparseDocument);
 
 router.post('/trips/extract', ocrRateLimiter, uploadTripDocuments, createTripBatch);
+router.post('/trips/verify-sync', ocrRateLimiter, uploadTripDocuments, verifyTripSync);
 router.get('/trips/:jobId', getTripStatus);
 router.post('/trips/reverify', reverifyTrip);
 

@@ -1,8 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
 import { AppError } from '../middleware/error.middleware.js';
-import { verifyTripDocuments } from './crossVerify.service.js';
-import { processUploadedDocument } from './documentPipeline.service.js';
-import { deleteTempFile, sanitizeFileName } from './storage.service.js';
+import {
+  processUploadedDocument,
+  runTripVerificationTask,
+} from './documentPipeline.service.js';
+import { sanitizeFileName } from './storage.service.js';
 
 const JOB_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_STORED_JOBS = 100;
@@ -34,44 +36,23 @@ async function runTripJob(jobId, files, { language, hints, processorFn }) {
   job.updatedAt = Date.now();
 
   try {
-    for (let i = 0; i < files.length; i += 1) {
-      const file = files[i];
-      job.items[i].status = 'processing';
-      job.updatedAt = Date.now();
+    const { summary } = await runTripVerificationTask({
+      files,
+      language,
+      hints,
+      processorFn,
+      onItemStart: (idx) => {
+        job.items[idx].status = 'processing';
+        job.updatedAt = Date.now();
+      },
+      onItemComplete: (idx, item, completedCount) => {
+        job.items[idx] = item;
+        job.completedFiles = completedCount;
+        job.updatedAt = Date.now();
+      },
+    });
 
-      try {
-        const result = await processorFn({
-          filePath: file.path,
-          originalName: file.originalname,
-          fileSize: file.size,
-          language,
-          documentTypeHint: hints[i] || null,
-        });
-        job.items[i] = {
-          index: i,
-          status: 'completed',
-          ...result,
-        };
-      } catch (err) {
-        await deleteTempFile(file.path);
-        job.items[i] = {
-          index: i,
-          fileName: sanitizeFileName(file.originalname),
-          documentType: hints[i] && hints[i] !== 'auto' ? hints[i] : 'general',
-          status: 'failed',
-          error: err.message || 'Unable to process document.',
-          code: err.code || 'OCR_PROCESSING_FAILED',
-          structuredData: {},
-          fieldMeta: {},
-          warnings: [],
-        };
-      }
-
-      job.completedFiles = i + 1;
-      job.updatedAt = Date.now();
-    }
-
-    job.summary = verifyTripDocuments(job.items);
+    job.summary = summary;
     job.status = 'completed';
     job.completedAt = new Date().toISOString();
     job.updatedAt = Date.now();

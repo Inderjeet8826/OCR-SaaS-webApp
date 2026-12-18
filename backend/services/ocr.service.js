@@ -200,9 +200,10 @@ export async function recognizeImage(input, options = {}) {
       });
 
       const needsExtraPass =
-        oriented.onnxResult.confidence < threshold ||
-        eval0.nonWsCount < 15 ||
-        !eval0.validationPassed;
+        !options.fastLocal &&
+        (oriented.onnxResult.confidence < threshold ||
+          eval0.nonWsCount < 15 ||
+          !eval0.validationPassed);
 
       if (needsExtraPass) {
         for (const mode of ['standard', 'blue-ink', 'high-contrast']) {
@@ -227,14 +228,21 @@ export async function recognizeImage(input, options = {}) {
     }
   }
 
-  // Run Tesseract passes for Hindi-only, bilingual Devanagari fusion, or when ONNX results are weak
+  // Run Tesseract passes for Hindi-only, or when ONNX results are weak and Vision fallback isn't handling retries
   const bestOnnxSoFar = [...attempts].sort((a, b) => b.score - a.score)[0];
+  const onnxStrong =
+    Boolean(bestOnnxSoFar) &&
+    bestOnnxSoFar.confidence >= threshold &&
+    bestOnnxSoFar.nonWsCount >= 20 &&
+    bestOnnxSoFar.validationPassed;
+
   const shouldRunTesseract =
     language === 'hin' ||
-    language === 'eng+hin' ||
-    !bestOnnxSoFar ||
-    bestOnnxSoFar.confidence < threshold ||
-    bestOnnxSoFar.nonWsCount < 15;
+    (!options.fastLocal && language === 'eng+hin') ||
+    (!options.fastLocal &&
+      (!bestOnnxSoFar ||
+        bestOnnxSoFar.confidence < threshold ||
+        bestOnnxSoFar.nonWsCount < 15));
 
   if (shouldRunTesseract) {
     const tessPasses =

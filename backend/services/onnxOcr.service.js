@@ -148,6 +148,15 @@ function buildLinesFromOnnx(result, imgWidth, imgHeight) {
   };
 }
 
+export async function warmUpOnnxOcr() {
+  try {
+    await getOnnxOcr();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Runs PaddleOCR ONNX detection + recognition on an image buffer.
  */
