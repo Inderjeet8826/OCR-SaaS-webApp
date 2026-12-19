@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createWorker, OEM, PSM } from 'tesseract.js';
+import { createWorker, OEM, PSM } from '../libs.js';
 import { preprocessImage } from './image.service.js';
 import {
   autoOrientAndDetect,

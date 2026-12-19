@@ -1,5 +1,4 @@
-import sharp from 'sharp';
-import { z } from 'zod';
+import { sharp, z } from '../libs.js';
 import {
   applyManualCheckFlags,
   buildFieldMeta,
@@ -18,7 +17,7 @@ import {
 } from '../utils/validators.js';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 const visionResponseSchema = z.object({
   documentType: z.enum([
@@ -147,12 +146,12 @@ async function prepareVisionImage(input) {
     .rotate()
     .flatten({ background: { r: 255, g: 255, b: 255 } })
     .resize({
-      width: 1600,
-      height: 1600,
+      width: 1280,
+      height: 1280,
       fit: 'inside',
       withoutEnlargement: true,
     })
-    .jpeg({ quality: 88 })
+    .jpeg({ quality: 80 })
     .toBuffer();
 
   return {

@@ -1,4 +1,4 @@
-import multer from 'multer';
+import { multer } from '../libs.js';
 
 /**
  * Application error with explicit HTTP status code and machine-readable error code.

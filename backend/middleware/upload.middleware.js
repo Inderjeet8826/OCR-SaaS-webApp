@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import multer from 'multer';
+import { multer } from '../libs.js';
 import {
   ALLOWED_MIME_TYPES,
   UPLOADS_DIR,

@@ -1,8 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fileTypeFromFile } from 'file-type';
-import { v4 as uuidv4 } from 'uuid';
+import { fileTypeFromFile, uuidv4 } from '../libs.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

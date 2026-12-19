@@ -1,6 +1,4 @@
-import cors from 'cors';
-import express from 'express';
-import helmet from 'helmet';
+import { cors, express, helmet } from './libs.js';
 import { errorHandler, notFoundHandler } from './middleware/error.middleware.js';
 import ocrRoutes from './routes/ocr.routes.js';
 

@@ -1,4 +1,4 @@
-import sharp from 'sharp';
+import { sharp } from '../libs.js';
 import { AppError } from '../middleware/error.middleware.js';
 
 const MAX_IMAGE_WIDTH = 10000;

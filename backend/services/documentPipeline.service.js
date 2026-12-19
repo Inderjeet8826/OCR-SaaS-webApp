@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from 'uuid';
+import { uuidv4 } from '../libs.js';
 import { extractAadhaar } from '../extractors/aadhaar.extractor.js';
 import { extractDl } from '../extractors/dl.extractor.js';
 import { extractExpiryInfo } from '../extractors/extractorHelpers.js';
@@ -169,18 +169,21 @@ export async function processUploadedDocument({
           error: null,
         };
 
-    // Fast path: skip multi-pass local OCR on explicitly tagged handwritten docs when Gemini Vision is active
-    let handledDirectlyByVision = false;
-    if (
-      detectedType.mime !== 'application/pdf' &&
+    // Fast path: route images straight to Gemini Vision (skipping 4-angle local ONNX CPU passes)
+    // Digital PDFs still run free locally via pdfjs-dist; local OCR runs as automatic backup on Gemini failure.
+    const visionFirstForImages =
       visionEnabled &&
-      validHint &&
-      HANDWRITTEN_VISION_FIRST_TYPES.has(validHint)
-    ) {
+      (process.env.VISION_FIRST_FOR_IMAGES !== 'false' ||
+        (Boolean(validHint) && HANDWRITTEN_VISION_FIRST_TYPES.has(validHint)));
+
+    let handledDirectlyByVision = false;
+    if (detectedType.mime !== 'application/pdf' && visionFirstForImages) {
       gemini.attempted = true;
       try {
         const visionResult = await extractDocumentWithVision(filePath, { language });
         handledDirectlyByVision = true;
+        documentType = validHint || visionResult.documentType;
+        classificationConfidence = validHint ? 100 : 95;
         rawText = visionResult.rawText;
         structuredData = visionResult.structuredData;
         fieldMeta = visionResult.fieldMeta;
@@ -205,7 +208,9 @@ export async function processUploadedDocument({
           error: null,
         };
         warnings = [
-          `Fast-routed handwritten ${validHint.replace('_', ' ')} directly to Gemini AI (${visionResult.modelUsed}).`,
+          validHint
+            ? `Fast-routed ${validHint.replace('_', ' ')} directly to Gemini AI (${visionResult.modelUsed}).`
+            : `Processed directly with Gemini AI (${visionResult.modelUsed}) for fast extraction.`,
           ...visionResult.warnings,
         ];
       } catch (visionErr) {

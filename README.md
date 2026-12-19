@@ -1,8 +1,49 @@
-# DocLens — Local OCR & Document Intelligence MVP
+# DocLens — Hybrid OCR & Trip Document Verification
 
-DocLens is a local, full-stack Optical Character Recognition (OCR) and document intelligence web application. Users can upload images (`JPG`, `JPEG`, `PNG`, `WEBP`) and `PDF` documents (up to 10 MB and 10 pages), preview them in the browser, extract readable text locally in English and Hindi, classify supported document types (`aadhaar`, `pan`, `invoice`, `general`), inspect and edit structured fields, and export results as `TXT` or `JSON`.
+DocLens is a full-stack Optical Character Recognition (OCR) and multi-document logistics trip verification app. Upload single documents or trip batches of up to **10 files** (`JPG`, `JPEG`, `PNG`, `WEBP`, `PDF`, max 10 MB / 10 PDF pages) to extract structured data, cross-verify trip compliance, edit **Structured Data** or **Editable Raw Text**, and approve final verified **JSON/TXT** output.
 
-All document processing runs locally on Node.js using open-source libraries—without external OCR APIs, Python services, authentication, or permanent document storage.
+Supported document types:
+- **Logistics Trip Packet:** `insurance`, `dl` (Driving Licence), `rc` (Registration Certificate), `loading_slip`, `trip_bilty`, `pod`
+- **Standard Documents:** `aadhaar`, `pan`, `invoice`, `general`
+
+---
+
+## Current Processing Flow
+
+All HTTP routes flow through a **single controller** (`backend/controllers/doclens.controller.js`), and all third-party backend libraries are centralized in **`backend/libs.js`**.
+
+1. **Images (`JPG`, `JPEG`, `PNG`, `WEBP`) — Vision-First Fast Path:**
+   - When `GEMINI_API_KEY` is configured and `VISION_FIRST_FOR_IMAGES !== 'false'`, images are compressed (`1280px` JPEG `q80`) and routed straight to **Gemini Vision** (`gemini-3.5-flash-lite`) in ~2–3s (handling rotation, glare, Hindi+English, and handwriting in one pass).
+   - If Gemini fails or hits quota, DocLens flags **`Gemini Failed`** with the exact API error message and automatically falls back to full **Local OCR** (PaddleOCR ONNX + Tesseract.js).
+2. **Digital Text PDFs:** Extracted free locally via `pdfjs-dist` (`₹0` API cost).
+3. **Scanned PDFs:** Run 1 fast local ONNX pass and escalate weak pages to parallel Gemini Vision fallback (up to 3 pages).
+4. **Cross-Verification (Trip Batches):** `verifyTripPacket` processes up to `3` files concurrently (keeping local ONNX/Tesseract serialized), cleans up temporary uploads automatically, and runs `crossVerify.service.js` for:
+   - Expiry checks across all documents
+   - Vehicle number match across documents
+   - Owner name match (`RC ↔ Insurance`)
+   - Driver name match (`DL ↔ RC`)
+   - `Verify #` alerts on transaction numbers/amounts and `Manual Check` flags on missing/low-confidence fields
+5. **Human Review & Sign-Off:** Operators can edit **Structured Data** or **Editable Raw Text**, click **Re-extract Fields from Text** (`POST /api/ocr/reparse`) and **Re-verify Edits** (`POST /api/trips/reverify`), then **Approve Final Trip Data** and export JSON/TXT.
+
+---
+
+## Key Backend Entrypoints
+
+- **Single Controller:** `backend/controllers/doclens.controller.js` (`getHealth`, `extractDocument`, `reparseDocument`, `createTripBatch`, `verifyTripSync`, `getTripStatus`, `reverifyTrip`, and re-exported `verifyTripPacket`)
+- **Central Library Registry:** `backend/libs.js` (single import barrel mirroring `backend/package.json` dependencies)
+- **Direct Node.js Import (no Express boot):** `backend/index.js` (`verifyTripPacket`, `runTripVerificationTask`, `processUploadedDocument`, `reparseRawTextToStructured`, `verifyTripDocuments`, `terminateAllWorkers`)
+
+```js
+import { verifyTripPacket } from './backend/index.js';
+
+const result = await verifyTripPacket({
+  files, // [{ path, originalname, size }]
+  language: 'eng+hin',
+  hints: ['insurance', 'dl', 'rc', 'loading_slip'],
+});
+```
+
+> Original uploaded files are deleted in a `finally` block after OCR. Parent applications that need to archive original files in S3/disk/DB should save copies before calling `verifyTripPacket` or `/api/trips/verify-sync`.
 
 ---
 
@@ -74,9 +115,11 @@ cp frontend/.env.example frontend/.env
 | `OCR_LANGUAGES` | `eng+hin` | Default OCR language setting (`eng`, `hin`, or `eng+hin`) |
 | `OCR_ENGINE` | `hybrid-local` | `hybrid-local` (ONNX PaddleOCR + Tesseract + TrOCR) or `tesseract-only` |
 | `ENABLE_TROCR_HANDWRITING` | `false` | Optional local TrOCR-base-handwritten refinement (heavy RAM when `true`) |
-| `ENABLE_VISION_FALLBACK` | `true` | Enables Gemini Vision fallback when `GEMINI_API_KEY` is set |
-| `GEMINI_API_KEY` | *(empty)* | Optional Google AI Studio API key for handwritten/low-confidence fallback |
-| `GEMINI_VISION_MODEL` | `gemini-2.5-flash` | Primary Vision fallback model |
+| `ENABLE_VISION_FALLBACK` | `true` | Enables Gemini Vision when `GEMINI_API_KEY` is set |
+| `VISION_FIRST_FOR_IMAGES` | `true` | Routes images directly to Gemini Vision (set `false` for local-first mode) |
+| `GEMINI_API_KEY` | *(empty)* | Google AI Studio API key for fast Vision OCR / fallback |
+| `GEMINI_VISION_MODEL` | `gemini-3.5-flash-lite` | Primary Gemini Vision model |
+| `TRIP_BATCH_CONCURRENCY` | `3` | Parallel file workers inside `verifyTripPacket` (clamped `1..4`) |
 | `OCR_CONFIDENCE_THRESHOLD` | `85` | Confidence threshold below which multi-pass retry / manual review triggers |
 | `MAX_FILE_SIZE_MB` | `10` | Maximum upload size in MB |
 | `MAX_PDF_PAGES` | `10` | Maximum PDF pages allowed per upload |
@@ -150,7 +193,7 @@ Accepts up to 10 `files` (`multipart/form-data`), optional `language`, and optio
 Polls async batch progress, per-document extraction results, and the final cross-verification `summary` (expiry checks, Vehicle No cross-check, Owner Name `RC <-> Insurance`, Driver Name `DL <-> RC`, Gemini status, and transaction manual-verify flags).
 
 ### `POST /api/trips/verify-sync`
-Single blocking `async` HTTP endpoint (and `verifyTripPacket` exported from `backend/index.js` for direct Node.js integration): awaits OCR + cross-verification for all uploaded `files` (`1..10`), cleans temporary uploads, and returns `200 OK` with `{ overallStatus, summary, documents }` only once complete.
+Single blocking `async` HTTP endpoint (and `verifyTripPacket` exported from `backend/index.js` and `backend/controllers/doclens.controller.js` for direct Node.js integration): awaits OCR + cross-verification for all uploaded `files` (`1..10`), cleans temporary uploads, and returns `200 OK` with `{ overallStatus, summary, documents }` only once complete.
 
 ### `POST /api/trips/reverify`
 Accepts edited `{ documents }` JSON and recomputes expiry status and cross-document verification summary.
@@ -223,7 +266,9 @@ npm run build
 ## Known OCR Limitations & Security Notes
 
 - **Accuracy:** OCR confidence is a heuristic signal, not a guarantee of factual accuracy. Severely skewed, heavily shadowed, handwritten, or dense multi-column table documents provide best-effort extraction and are flagged for manual review.
-- **Synchronous concurrency:** OCR runs synchronously per HTTP request with `MAX_OCR_CONCURRENCY` (default `1`) to protect CPU and memory on a single Node.js instance; extra concurrent requests receive HTTP `429`.
+- **Synchronous & batch limits:** Single-doc OCR enforces `MAX_OCR_CONCURRENCY` (default `1`), sync batches allow up to `3` concurrent trips, and all upload endpoints apply IP rate limiting (`RATE_LIMIT_MAX_OCR` per `RATE_LIMIT_WINDOW_MS`), returning HTTP `429` when exceeded.
+- **Vision-First API quota:** With `VISION_FIRST_FOR_IMAGES=true`, every uploaded image consumes 1 Gemini API call (digital PDFs stay local). When a call fails or hits quota (`HTTP 429`), DocLens surfaces `Gemini Failed` and falls back to local OCR.
+- **In-memory batch jobs & approvals:** Polling job states (`POST /api/trips/extract`) live in memory (cleared on server restart), and final approvals are exported in client JSON/TXT rather than persisted in PostgreSQL.
 - **Privacy & storage:** Uploaded files are written to a private non-public `backend/uploads/` directory with UUID filenames and deleted in a `finally` block after processing completes or fails. Sensitive Aadhaar numbers are masked (`XXXX XXXX 1234`) by default in the UI until explicitly revealed. Treat this MVP as a local demonstration tool rather than a production identity-verification service.
 
 ---

@@ -1,4 +1,4 @@
-import { Sequelize } from 'sequelize';
+import { Sequelize } from '../libs.js';
 
 export function isDatabaseEnabled() {
   return process.env.ENABLE_DATABASE === 'true';

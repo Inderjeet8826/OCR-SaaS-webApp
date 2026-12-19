@@ -1,15 +1,13 @@
-import { Router } from 'express';
-import {
-  extractDocument,
-  getHealth,
-  reparseDocument,
-} from '../controllers/ocr.controller.js';
+import { Router } from '../libs.js';
 import {
   createTripBatch,
+  extractDocument,
+  getHealth,
   getTripStatus,
+  reparseDocument,
   reverifyTrip,
   verifyTripSync,
-} from '../controllers/trip.controller.js';
+} from '../controllers/doclens.controller.js';
 import { createRateLimiter } from '../middleware/rateLimit.middleware.js';
 import {
   uploadSingleDocument,

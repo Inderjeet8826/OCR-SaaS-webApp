@@ -1,4 +1,4 @@
-import { DataTypes } from 'sequelize';
+import { DataTypes } from '../libs.js';
 
 export function defineOcrResultModel(sequelize) {
   return sequelize.define(

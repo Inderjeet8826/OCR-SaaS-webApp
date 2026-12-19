@@ -1,8 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import Ocr from '@gutenye/ocr-node';
-import { env as hfEnv, pipeline, RawImage } from '@huggingface/transformers';
-import sharp from 'sharp';
+import { hfEnv, Ocr, pipeline, RawImage, sharp } from '../libs.js';
 import {
   cropRegionBuffer,
   preprocessImage,

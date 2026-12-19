@@ -1,8 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createCanvas } from '@napi-rs/canvas';
-import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { createCanvas, pdfjsLib } from '../libs.js';
 import { AppError } from '../middleware/error.middleware.js';
 import { recognizeImage } from './ocr.service.js';
 

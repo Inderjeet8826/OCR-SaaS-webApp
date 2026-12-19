@@ -1,18 +1,36 @@
-import { z } from 'zod';
+import { z } from '../libs.js';
 import { AppError } from '../middleware/error.middleware.js';
 import { verifyTripDocuments } from '../services/crossVerify.service.js';
-import { verifyTripPacket } from '../services/documentPipeline.service.js';
+import {
+  processUploadedDocument,
+  reparseRawTextToStructured,
+  verifyTripPacket,
+} from '../services/documentPipeline.service.js';
 import { deleteTempFile } from '../services/storage.service.js';
 import { enqueueTripJob, getTripJob } from '../services/tripQueue.service.js';
+import { isVisionFallbackEnabled } from '../services/visionFallback.service.js';
 import { normalizeDate } from '../utils/textNormalizer.js';
 
+export { verifyTripPacket };
+
+const languageSchema = z.enum(['eng', 'hin', 'eng+hin']).optional();
+const extractBodySchema = z.object({ language: languageSchema });
+const reparseSchema = z.object({
+  documentType: z.string().optional(),
+  rawText: z.string(),
+  pages: z.array(z.record(z.any())).optional().default([]),
+});
 const reverifyBodySchema = z.object({
   documents: z.array(z.record(z.any())).min(1),
 });
 
-const languageSchema = z.enum(['eng', 'hin', 'eng+hin']).optional();
 const MAX_SYNC_BATCHES = 3;
+let activeOcrJobs = 0;
 let activeSyncBatches = 0;
+
+function getMaxConcurrency() {
+  return Math.max(1, Number(process.env.MAX_OCR_CONCURRENCY || 1));
+}
 
 function parseHints(rawHints) {
   if (!rawHints) return [];
@@ -49,6 +67,100 @@ function parseTripUploadInput(req) {
     language: parsedLang.data || process.env.OCR_LANGUAGES || 'eng+hin',
     hints: parseHints(req.body?.hints),
   };
+}
+
+/**
+ * GET /api/health
+ */
+export function getHealth(_req, res) {
+  res.status(200).json({
+    success: true,
+    data: {
+      status: 'ok',
+      service: 'doclens-backend',
+      timestamp: new Date().toISOString(),
+      databaseEnabled: process.env.ENABLE_DATABASE === 'true',
+      visionFallbackEnabled: isVisionFallbackEnabled(),
+      maxFileSizeMb: Number(process.env.MAX_FILE_SIZE_MB || 10),
+      maxPdfPages: Number(process.env.MAX_PDF_PAGES || 10),
+      maxConcurrency: getMaxConcurrency(),
+      activeJobs: activeOcrJobs,
+    },
+  });
+}
+
+/**
+ * POST /api/ocr/extract
+ * Processes a single uploaded image or PDF document synchronously.
+ */
+export async function extractDocument(req, res, next) {
+  const filePath = req.file?.path;
+
+  try {
+    if (!req.file) {
+      throw new AppError(
+        'No document file provided. Please upload a JPG, PNG, WEBP, or PDF file.',
+        400,
+        'MISSING_FILE'
+      );
+    }
+
+    const parsedBody = extractBodySchema.safeParse(req.body || {});
+    if (!parsedBody.success) {
+      throw new AppError(
+        'Invalid language selection. Supported options: eng, hin, eng+hin.',
+        400,
+        'INVALID_REQUEST'
+      );
+    }
+
+    if (activeOcrJobs >= getMaxConcurrency()) {
+      throw new AppError(
+        'OCR processing capacity is currently busy. Please retry shortly.',
+        429,
+        'OCR_CAPACITY_EXHAUSTED'
+      );
+    }
+
+    activeOcrJobs += 1;
+    try {
+      const data = await processUploadedDocument({
+        filePath,
+        originalName: req.file.originalname,
+        fileSize: req.file.size,
+        language: parsedBody.data.language || process.env.OCR_LANGUAGES || 'eng+hin',
+      });
+
+      return res.status(200).json({ success: true, data });
+    } finally {
+      activeOcrJobs = Math.max(0, activeOcrJobs - 1);
+    }
+  } catch (err) {
+    await deleteTempFile(filePath);
+    return next(err);
+  }
+}
+
+/**
+ * POST /api/ocr/reparse
+ * Re-extracts structured fields and expiry status from user-edited raw text.
+ */
+export function reparseDocument(req, res, next) {
+  const parsed = reparseSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return next(
+      new AppError(
+        'Invalid payload for re-parsing raw text.',
+        400,
+        'INVALID_REQUEST'
+      )
+    );
+  }
+
+  return res.status(200).json({
+    success: true,
+    data: reparseRawTextToStructured(parsed.data),
+  });
 }
 
 /**
@@ -98,10 +210,7 @@ export async function verifyTripSync(req, res, next) {
     activeSyncBatches += 1;
     try {
       const result = await verifyTripPacket({ files, language, hints });
-      return res.status(200).json({
-        success: true,
-        data: result,
-      });
+      return res.status(200).json({ success: true, data: result });
     } finally {
       activeSyncBatches = Math.max(0, activeSyncBatches - 1);
     }
@@ -127,10 +236,7 @@ export function getTripStatus(req, res, next) {
     );
   }
 
-  return res.status(200).json({
-    success: true,
-    data: job,
-  });
+  return res.status(200).json({ success: true, data: job });
 }
 
 /**
@@ -181,19 +287,12 @@ export function reverifyTrip(req, res, next) {
       return val === null || val === undefined || val === '';
     });
 
-    return {
-      ...doc,
-      structuredData: data,
-      fieldMeta: meta,
-    };
+    return { ...doc, structuredData: data, fieldMeta: meta };
   });
 
   const summary = verifyTripDocuments(documents);
   return res.status(200).json({
     success: true,
-    data: {
-      documents,
-      summary,
-    },
+    data: { documents, summary },
   });
 }
