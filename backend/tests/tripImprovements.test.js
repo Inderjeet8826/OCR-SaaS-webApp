@@ -227,4 +227,65 @@ describe('Trip Improvements: DL-RC Check, Gemini Errors, Guards & Raw Text Repar
     assert.equal(res.summary.checks.vehicleNumber.status, 'matched');
     assert.equal(res.overallStatus, 'valid');
   });
+
+  it('retries primary Gemini model on 503 and picks earlier TR validity on DL', async () => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    const prevModel = process.env.GEMINI_VISION_MODEL;
+    process.env.GEMINI_API_KEY = 'test-key-only';
+    process.env.GEMINI_VISION_MODEL = 'gemini-3.5-flash-lite';
+    const calledUrls = [];
+    try {
+      const canvas = createCanvas(120, 60);
+      const png = canvas.toBuffer('image/png');
+      const mockFetch = async (url) => {
+        calledUrls.push(url);
+        if (calledUrls.length === 1) {
+          return { ok: false, status: 503, text: async () => '' };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        documentType: 'dl',
+                        confidence: 96,
+                        rawText: 'DL UP21 20160002470 MOSIM',
+                        structuredData: {
+                          dlNumber: 'UP21 20160002470',
+                          holderName: 'MOSIM',
+                          ntValidityDate: '2036-02-15',
+                          trValidityDate: '2031-02-05',
+                          expiryDate: '2036-02-15',
+                        },
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+        };
+      };
+
+      const out = await extractDocumentWithVision(png, {
+        fetchImpl: mockFetch,
+        referenceDate: '2026-12-19',
+      });
+      assert.equal(calledUrls.length, 2);
+      assert.ok(calledUrls.every((u) => u.includes('gemini-3.5-flash-lite')));
+      assert.equal(out.modelUsed, 'gemini-3.5-flash-lite');
+      assert.equal(out.structuredData.ntValidityDate, '2036-02-15');
+      assert.equal(out.structuredData.trValidityDate, '2031-02-05');
+      assert.equal(out.structuredData.expiryDate, '2031-02-05');
+    } finally {
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevKey;
+      if (prevModel === undefined) delete process.env.GEMINI_VISION_MODEL;
+      else process.env.GEMINI_VISION_MODEL = prevModel;
+    }
+  });
 });

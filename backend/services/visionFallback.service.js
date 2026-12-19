@@ -146,12 +146,12 @@ async function prepareVisionImage(input) {
     .rotate()
     .flatten({ background: { r: 255, g: 255, b: 255 } })
     .resize({
-      width: 1280,
-      height: 1280,
+      width: 1600,
+      height: 2600,
       fit: 'inside',
       withoutEnlargement: true,
     })
-    .jpeg({ quality: 80 })
+    .jpeg({ quality: 85 })
     .toBuffer();
 
   return {
@@ -160,10 +160,12 @@ async function prepareVisionImage(input) {
   };
 }
 
-function buildExtractionPrompt(language) {
+function buildExtractionPrompt(language, referenceDate) {
+  const today = referenceDate || new Date().toISOString().slice(0, 10);
   return `You are a precision document OCR and structured extraction engine.
 Carefully inspect the uploaded document image (it may be rotated 90/180/270 degrees, tilted, on colored paper, stamped, laminated with glare, or contain cursive/ballpoint handwriting).
 Language hint: ${language}.
+Current date context: ${today} (for resolving 2-digit handwritten years like "26" -> "2026" carefully without guessing illegible digits).
 
 Return ONLY valid JSON matching this exact top-level shape:
 {
@@ -180,7 +182,7 @@ Rules for structuredData by documentType (use null for any field not clearly vis
 - "invoice": { "invoiceNumber", "invoiceDate" (YYYY-MM-DD), "sellerName", "customerName", "gstNumber" (15 chars), "subtotal" (number|null), "taxAmount" (number|null), "totalAmount" (number|null) }
 - "pod": { "transporterName", "consignmentNumber", "date" (YYYY-MM-DD), "consignorName", "consignorGstin", "consigneeName", "consigneeGstin", "driverName", "origin", "destination", "truckNumber", "ewayBillNumber", "invoiceNumber", "packages" (number|null), "weight" (number|null), "freightAmount" (number|null), "totalAmount" (number|null), "gstNumber", "remarks", "keyValues": [{"key": string, "value": string}] }
 - "insurance": { "policyNumber", "insurerName", "insuredName", "vehicleNumber", "gstNumber" (15 chars or null if absent), "startDate" (YYYY-MM-DD), "expiryDate" (YYYY-MM-DD) }
-- "dl": { "dlNumber", "holderName", "fatherOrHusbandName", "dateOfBirth" (YYYY-MM-DD), "issueDate" (YYYY-MM-DD), "expiryDate" (YYYY-MM-DD, from NT/TR Validity), "vehicleClasses", "bloodGroup", "address" }
+- "dl": { "dlNumber", "holderName", "fatherOrHusbandName", "dateOfBirth" (YYYY-MM-DD), "issueDate" (YYYY-MM-DD), "ntValidityDate" (YYYY-MM-DD or null, from Validity NT), "trValidityDate" (YYYY-MM-DD or null, from Validity TR / Transport), "expiryDate" (YYYY-MM-DD, earlier of trValidityDate and ntValidityDate), "vehicleClasses", "bloodGroup", "address" }
 - "rc": { "registrationNumber", "ownerName", "fatherOrHusbandName", "chassisNumber", "engineNumber", "vehicleClass", "makeModel", "fuelType", "registrationDate" (YYYY-MM-DD), "expiryDate" (YYYY-MM-DD, from Regn. Validity / Fitness Upto), "hypothecatedTo", "address" }
 - "loading_slip": { "slipNumber", "date" (YYYY-MM-DD), "vehicleNumber", "driverName", "consignorName", "consigneeName", "origin", "destination", "material", "packages" (number|null), "weight" (number|null), "freightAmount" (number|null), "advanceAmount" (number|null), "balanceAmount" (number|null), "totalAmount" (number|null), "ewayBillNumber", "gstNumber", "remarks", "keyValues": [{"key": string, "value": string}] (extract ALL handwritten & printed label-value pairs) }
 - "trip_bilty": { "biltyNumber", "date" (YYYY-MM-DD), "vehicleNumber", "driverName", "consignorName", "consigneeName", "origin", "destination", "material", "packages" (number|null), "weight" (number|null), "freightAmount" (number|null), "advanceAmount" (number|null), "balanceAmount" (number|null), "totalAmount" (number|null), "ewayBillNumber", "gstNumber", "remarks", "keyValues": [{"key": string, "value": string}] (extract ALL handwritten & printed label-value pairs) }
@@ -302,13 +304,19 @@ function postProcessVisionPayload(parsed, referenceDate) {
       validationErrors.gstNumber = 'GSTIN format appears invalid.';
     }
   } else if (docType === 'dl') {
+    const ntValidityDate = src.ntValidityDate ? normalizeDate(src.ntValidityDate) : null;
+    const trValidityDate = src.trValidityDate ? normalizeDate(src.trValidityDate) : null;
+    const rawExpiry = src.expiryDate ? normalizeDate(src.expiryDate) : null;
+    const candidates = [trValidityDate, ntValidityDate, rawExpiry].filter(Boolean).sort();
     structuredData = {
       dlNumber: src.dlNumber ? String(src.dlNumber).toUpperCase().trim() : null,
       holderName: src.holderName || null,
       fatherOrHusbandName: src.fatherOrHusbandName || null,
       dateOfBirth: src.dateOfBirth ? normalizeDate(src.dateOfBirth) : null,
       issueDate: src.issueDate ? normalizeDate(src.issueDate) : null,
-      expiryDate: src.expiryDate ? normalizeDate(src.expiryDate) : null,
+      ntValidityDate,
+      trValidityDate,
+      expiryDate: candidates[0] || null,
       vehicleClasses: src.vehicleClasses || null,
       bloodGroup: src.bloodGroup || null,
       address: src.address || null,
@@ -466,8 +474,13 @@ export async function extractDocumentWithVision(
   }
 
   const primaryModel = process.env.GEMINI_VISION_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
-  const candidateModels = [
-    ...new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-flash-latest']),
+  // Retry primary fast model once on transient 503/500 before escalating to heavier fallback models
+  const attempts = [
+    { model: primaryModel, delayMs: 0 },
+    { model: primaryModel, delayMs: 500 },
+    ...[...new Set(['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-3.8-flash'])]
+      .filter((m) => m !== primaryModel)
+      .map((model) => ({ model, delayMs: 0 })),
   ];
   const { mimeType, base64 } = await prepareVisionImage(input);
 
@@ -476,7 +489,7 @@ export async function extractDocumentWithVision(
       {
         role: 'user',
         parts: [
-          { text: buildExtractionPrompt(language) },
+          { text: buildExtractionPrompt(language, referenceDate) },
           { inlineData: { mimeType, data: base64 } },
         ],
       },
@@ -492,8 +505,13 @@ export async function extractDocumentWithVision(
   let modelUsed = primaryModel;
   let lastStatus = null;
   let lastDetail = '';
+  let skipPrimaryRetry = false;
 
-  for (const model of candidateModels) {
+  for (const { model, delayMs } of attempts) {
+    if (skipPrimaryRetry && model === primaryModel) continue;
+    if (delayMs > 0) {
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
     let response;
     try {
       response = await fetchImpl(
@@ -524,7 +542,12 @@ export async function extractDocumentWithVision(
 
     lastStatus = response.status;
     lastDetail = await readGeminiErrorDetail(response);
-    // Retry with fallback model on transient overload (503/500) or retired model (404)
+    // Skip duplicate retry of primary on 404 (model retired/missing)
+    if (response.status === 404 && model === primaryModel) {
+      skipPrimaryRetry = true;
+      continue;
+    }
+    // Retry with backoff/fallback on transient overload (503/500) or retired model (404)
     if (response.status !== 503 && response.status !== 500 && response.status !== 404) {
       throw new Error(formatGeminiHttpError(response.status, lastDetail));
     }
